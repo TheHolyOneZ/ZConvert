@@ -255,8 +255,12 @@ async fn run_file(
 pub fn desired_path(input: &Path, out_dir: &Path, extension: &str) -> PathBuf {
     let stem = converters::file_stem(input);
     let desired = out_dir.join(format!("{stem}.{extension}"));
-    let same = desired.to_string_lossy().to_lowercase() == input.to_string_lossy().to_lowercase();
-    if same {
+    let folded = |p: &Path| {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect::<Vec<_>>()
+    };
+    if folded(&desired) == folded(input) {
         out_dir.join(format!("{stem}_converted.{extension}"))
     } else {
         desired
