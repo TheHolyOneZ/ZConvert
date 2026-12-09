@@ -8,6 +8,7 @@ export type FormatCategory = "image" | "document" | "data";
 export type FileStatus = "pending" | "converting" | "done" | "failed" | "skipped";
 export type JobStatus = "pending" | "running" | "done" | "failed" | "cancelled";
 export type ConflictResolution = "rename" | "overwrite" | "skip";
+export type ThemeSetting = "system" | "dark" | "light";
 
 export interface FileEntry {
   id: string;
@@ -63,14 +64,19 @@ export interface ConversionState {
   error: string | null;
 }
 
-export interface FileState extends FileEntry {
-  conversions: Record<string, ConversionState>;
-  targets: OutputTarget[];
+export interface FileItem extends FileEntry {
+  targets: Format[];
+  outputDir: string | null;
+  results: Partial<Record<Format, ConversionState>>;
 }
 
 export interface SidecarStatus {
   pandoc: boolean;
   soffice: boolean;
+  heic: boolean;
+  avif: boolean;
+  pandocPath: string | null;
+  sofficePath: string | null;
 }
 
 export interface HistoryEntry {
@@ -90,6 +96,6 @@ export interface AppSettings {
   stripMetadataDefault: boolean;
   maxParallelJobs: number;
   conflictResolution: ConflictResolution;
-  theme: "system" | "dark" | "light";
+  theme: ThemeSetting;
   defaultQuality: number;
 }

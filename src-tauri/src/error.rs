@@ -3,38 +3,48 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("Unsupported conversion: {from} → {to}")]
+    #[error("ZConvert can't convert {from} to {to}.")]
     UnsupportedConversion { from: String, to: String },
 
-    #[error("Format detection failed: {0}")]
+    #[error("Could not tell what kind of file {0} is.")]
     DetectionFailed(String),
 
-    #[error("Conversion failed: {0}")]
+    #[error("{0}")]
     ConversionFailed(String),
 
-    #[error("Sidecar not found: {0}")]
-    SidecarNotFound(String),
+    #[error("{}", tool_missing_message(.0))]
+    ToolMissing(&'static str),
 
-    #[error("Sidecar failed (exit {code}): {stderr}")]
-    SidecarFailed { code: i32, stderr: String },
+    #[error("{tool} could not convert this file: {detail}")]
+    ToolFailed { tool: &'static str, detail: String },
 
-    #[error("IO error: {0}")]
+    #[error("Could not read or write a file: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("Image error: {0}")]
+    #[error("Could not process the image: {0}")]
     Image(#[from] image::ImageError),
 
-    #[error("Metadata strip error: {0}")]
+    #[error("Could not remove metadata: {0}")]
     MetadataStrip(String),
 
-    #[error("Job not found: {0}")]
+    #[error("This conversion is no longer running.")]
     JobNotFound(String),
 
-    #[error("Cancelled")]
+    #[error("Stopped")]
     Cancelled,
 
     #[error("{0}")]
     Other(String),
+}
+
+fn tool_missing_message(tool: &str) -> String {
+    match tool {
+        "LibreOffice" => {
+            "LibreOffice is not installed. Install it from libreoffice.org, then try again.".into()
+        }
+        "Pandoc" => "Pandoc was not found. Install Pandoc, then try again.".into(),
+        other => format!("{other} is not available on this computer."),
+    }
 }
 
 impl Serialize for AppError {
@@ -43,11 +53,5 @@ impl Serialize for AppError {
         S: serde::Serializer,
     {
         serializer.serialize_str(&self.to_string())
-    }
-}
-
-impl From<anyhow::Error> for AppError {
-    fn from(e: anyhow::Error) -> Self {
-        AppError::Other(e.to_string())
     }
 }

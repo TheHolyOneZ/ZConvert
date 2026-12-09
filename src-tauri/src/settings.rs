@@ -1,21 +1,18 @@
+use crate::error::AppError;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
-use crate::error::AppError;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictResolution {
+    #[default]
     Rename,
     Overwrite,
     Skip,
 }
 
-impl Default for ConflictResolution {
-    fn default() -> Self { ConflictResolution::Rename }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub default_output_dir: Option<String>,
     pub strip_metadata_default: bool,
@@ -57,8 +54,8 @@ pub fn load(app: &AppHandle) -> AppSettings {
 
 pub fn save(app: &AppHandle, settings: &AppSettings) -> Result<(), AppError> {
     let path = settings_path(app)?;
-    let content = serde_json::to_string_pretty(settings)
-        .map_err(|e| AppError::Other(e.to_string()))?;
+    let content =
+        serde_json::to_string_pretty(settings).map_err(|e| AppError::Other(e.to_string()))?;
     std::fs::write(path, content)?;
     Ok(())
 }
@@ -91,11 +88,22 @@ mod tests {
         let json = serde_json::to_string(&original).unwrap();
         let decoded: AppSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.default_output_dir, original.default_output_dir);
-        assert_eq!(decoded.strip_metadata_default, original.strip_metadata_default);
+        assert_eq!(
+            decoded.strip_metadata_default,
+            original.strip_metadata_default
+        );
         assert_eq!(decoded.max_parallel_jobs, original.max_parallel_jobs);
         assert_eq!(decoded.conflict_resolution, original.conflict_resolution);
         assert_eq!(decoded.theme, original.theme);
         assert_eq!(decoded.default_quality, original.default_quality);
+    }
+
+    #[test]
+    fn older_settings_files_with_missing_fields_still_load() {
+        let decoded: AppSettings = serde_json::from_str(r#"{"defaultQuality":60}"#).unwrap();
+        assert_eq!(decoded.default_quality, 60);
+        assert_eq!(decoded.max_parallel_jobs, 4);
+        assert_eq!(decoded.theme, "system");
     }
 
     #[test]

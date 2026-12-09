@@ -1,122 +1,166 @@
-import { motion } from "motion/react";
-import { CheckCircle2, AlertCircle, SkipForward, FolderOpen, Trash2, Clock } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ArrowRight, Check, CircleAlert, CircleMinus, FolderSearch, History, Search, SearchX, Trash2, X } from "lucide-react";
 import { useJobStore } from "../store/jobStore";
-import { getFormatInfo } from "../lib/formats";
+import { formatLabel } from "../lib/formats";
 import { revealFile } from "../ipc/commands";
+import type { HistoryEntry } from "../types/conversion";
+import Empty from "../ui/Empty";
+import Tooltip from "../ui/Tooltip";
 
-function timeAgo(ts: number): string {
-  const s = Math.floor((Date.now() - ts) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
+export function when(ts: number, now = Date.now()): string {
+  const seconds = Math.floor((now - ts) / 1000);
+  if (seconds < 60) return "Just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  const date = new Date(ts);
+  const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const today = new Date(now);
+  const yesterday = new Date(now - 86_400_000);
+  if (date.toDateString() === today.toDateString()) return `Today ${time}`;
+  if (date.toDateString() === yesterday.toDateString()) return `Yesterday ${time}`;
+  return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
 }
+
+export function matches(entry: HistoryEntry, query: string): boolean {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const haystack = [
+    entry.fileName,
+    formatLabel(entry.detectedFormat),
+    formatLabel(entry.targetFormat),
+    entry.status === "done" ? "saved done" : entry.status,
+    entry.error ?? "",
+  ]
+    .join(" ")
+    .toLowerCase();
+  return words.every((w) => haystack.includes(w));
+}
+
+const STATUS = {
+  done: { icon: Check, color: "text-ok", label: "Saved" },
+  failed: { icon: CircleAlert, color: "text-danger", label: "Failed" },
+  skipped: { icon: CircleMinus, color: "text-text-3", label: "Skipped" },
+} as const;
 
 export default function HistoryPanel() {
   const history = useJobStore((s) => s.history);
   const clearHistory = useJobStore((s) => s.clearHistory);
+  const restoreHistory = useJobStore((s) => s.restoreHistory);
+  const addToast = useJobStore((s) => s.addToast);
+  const setPanel = useJobStore((s) => s.setPanel);
+  const [query, setQuery] = useState("");
+
+  const shown = useMemo(() => history.filter((e) => matches(e, query)), [history, query]);
+
+  function clear() {
+    const snapshot = clearHistory();
+    addToast({
+      tone: "info",
+      message: `Cleared ${snapshot.length} ${snapshot.length === 1 ? "entry" : "entries"}. Your files were not touched.`,
+      action: { label: "Undo", onClick: () => restoreHistory(snapshot) },
+    });
+  }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
-
-      <div className="flex items-center justify-between px-4 py-2.5 shrink-0"
-        style={{ borderBottom: "1px solid var(--color-border-light)" }}>
-        <div className="flex items-center gap-2">
-          <Clock size={13} style={{ color: "var(--color-text-subtle)" }} />
-          <span className="text-xs font-semibold" style={{ color: "var(--color-text-muted)" }}>
-            Conversion History
-          </span>
-          {history.length > 0 && (
-            <span className="text-[10px] px-1.5 py-0.5 rounded-md"
-              style={{ background: "var(--color-panel-strong)", color: "var(--color-text-subtle)" }}>
-              {history.length}
-            </span>
-          )}
-        </div>
+    <section aria-labelledby="history-title" className="flex min-h-0 flex-1 flex-col bg-panel">
+      <div className="flex h-14 shrink-0 items-center gap-3 border-b border-line-1 pr-2 pl-5">
+        <h1 id="history-title" className="text-lg font-[650] text-text-1">
+          History
+        </h1>
+        {history.length > 0 && <span className="num text-sm text-text-3">{history.length}</span>}
+        <div className="flex-1" />
         {history.length > 0 && (
-          <button onClick={clearHistory}
-            className="flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg transition-all"
-            style={{ color: "var(--color-text-subtle)" }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = "var(--color-panel-hover)"; e.currentTarget.style.color = "var(--color-text-muted)"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "var(--color-text-subtle)"; }}
-          >
-            <Trash2 size={11} /> Clear
-          </button>
+          <>
+            <label className="well flex w-[min(260px,40vw)] items-center gap-2 px-2.5">
+              <Search size={14} strokeWidth={1.75} className="shrink-0 text-text-3" aria-hidden />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+                placeholder="Filter, like report or pdf"
+                aria-label="Filter history"
+                className="min-w-0 flex-1 bg-transparent text-sm"
+              />
+              {query && (
+                <button type="button" className="text-text-3 hover:text-text-1" aria-label="Clear filter" onClick={() => setQuery("")}>
+                  <X size={13} strokeWidth={1.9} />
+                </button>
+              )}
+            </label>
+            <button type="button" className="btn btn-sm btn-quiet" onClick={clear}>
+              <Trash2 size={14} strokeWidth={1.75} />
+              Clear history
+            </button>
+          </>
         )}
       </div>
 
-
-      <div className="flex-1 overflow-y-auto px-2 py-2">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {history.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full gap-3 opacity-40">
-            <Clock size={32} style={{ color: "var(--color-text-subtle)" }} />
-            <p className="text-sm" style={{ color: "var(--color-text-subtle)" }}>
-              No conversions yet
-            </p>
-          </div>
+          <Empty
+            icon={History}
+            title="Nothing converted yet"
+            body="Every file you convert is listed here, with a way to find the new file. The list stays on this computer."
+            action={
+              <button type="button" className="btn btn-secondary" onClick={() => setPanel("convert")}>
+                Go to Convert
+              </button>
+            }
+          />
+        ) : shown.length === 0 ? (
+          <Empty
+            icon={SearchX}
+            title="No match"
+            body="Nothing in your history matches that. Try part of a file name, a format like png, or failed."
+          />
         ) : (
-          <div className="flex flex-col gap-1">
-            {history.map((entry, i) => {
-              const srcInfo = entry.detectedFormat ? getFormatInfo(entry.detectedFormat) : null;
-              const tgtInfo = getFormatInfo(entry.targetFormat);
-              const StatusIcon = entry.status === "done" ? CheckCircle2 : entry.status === "failed" ? AlertCircle : SkipForward;
-              const statusColor = entry.status === "done" ? "var(--color-success)" : entry.status === "failed" ? "var(--color-error)" : "var(--color-text-subtle)";
-
+          <ol aria-label="Conversions, newest first">
+            {shown.map((entry) => {
+              const status = STATUS[entry.status];
+              const StatusIcon = status.icon;
               return (
-                <motion.div
-                  key={entry.id}
-                  initial={{ opacity: 0, y: -4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: i * 0.015, duration: 0.15 }}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-xl group transition-all"
-                  style={{ background: "transparent" }}
-                  onMouseEnter={(e) => { e.currentTarget.style.background = "var(--color-panel-hover)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-                >
-                  <StatusIcon size={13} style={{ color: statusColor, flexShrink: 0 }} />
-
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[12px] font-medium truncate" style={{ color: "var(--color-text)" }}>
-                      {entry.fileName}
-                    </p>
-                    <div className="flex items-center gap-1.5 mt-0.5">
-                      <span className="text-[10px] px-1 py-0.5 rounded"
-                        style={{ background: "var(--color-panel-strong)", color: "var(--color-text-subtle)" }}>
-                        {srcInfo?.label ?? "?"}
+                <li key={entry.id} className="row flex items-center gap-3 px-5 py-2.5">
+                  <StatusIcon size={15} strokeWidth={2} className={`shrink-0 ${status.color}`} aria-label={status.label} />
+                  <div className="min-w-0 flex-1">
+                    <Tooltip label={<span className="mono text-2xs">{entry.sourcePath}</span>}>
+                      <p tabIndex={-1} className="selectable truncate text-sm font-[550] text-text-1">
+                        {entry.fileName}
+                      </p>
+                    </Tooltip>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <span className="sort sort-source h-[22px] min-w-0 px-1.5 text-2xs">{formatLabel(entry.detectedFormat)}</span>
+                      <ArrowRight size={12} strokeWidth={1.75} className="text-text-4" aria-label="to" />
+                      <span
+                        className="sort h-[22px] min-w-0 px-1.5 text-2xs"
+                        data-state={entry.status === "done" ? "done" : entry.status === "failed" ? "failed" : "skipped"}
+                      >
+                        {formatLabel(entry.targetFormat)}
                       </span>
-                      <span style={{ color: "var(--color-text-subtle)", fontSize: 9 }}>→</span>
-                      <span className="text-[10px] px-1 py-0.5 rounded"
-                        style={{ background: "var(--color-accent-dim)", color: "var(--color-accent)" }}>
-                        {tgtInfo?.label ?? entry.targetFormat}
-                      </span>
-                      <span className="text-[10px]" style={{ color: "var(--color-text-subtle)" }}>
-                        · {timeAgo(entry.timestamp)}
-                      </span>
+                      <time dateTime={new Date(entry.timestamp).toISOString()} className="num ml-1.5 text-xs text-text-3">
+                        {when(entry.timestamp)}
+                      </time>
                     </div>
                     {entry.error && (
-                      <p className="text-[10px] mt-0.5 truncate" style={{ color: "var(--color-error)" }}>
+                      <p className={`selectable mt-1 text-xs ${entry.status === "failed" ? "text-danger" : "text-text-3"}`}>
                         {entry.error}
                       </p>
                     )}
                   </div>
-
-                  {entry.outputPath && entry.status === "done" && (
+                  {entry.status === "done" && entry.outputPath && (
                     <button
-                      onClick={() => revealFile(entry.outputPath!)}
-                      className="w-6 h-6 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all"
-                      style={{ color: "var(--color-text-subtle)" }}
-                      onMouseEnter={(e) => { e.currentTarget.style.background = "var(--color-panel-strong)"; e.currentTarget.style.color = "var(--color-accent)"; }}
-                      onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "var(--color-text-subtle)"; }}
+                      type="button"
+                      className="btn btn-sm btn-quiet reveal-on-row"
+                      onClick={() => revealFile(entry.outputPath as string)}
                     >
-                      <FolderOpen size={12} />
+                      <FolderSearch size={14} strokeWidth={1.75} />
+                      Show in folder
                     </button>
                   )}
-                </motion.div>
+                </li>
               );
             })}
-          </div>
+          </ol>
         )}
       </div>
-    </div>
+    </section>
   );
 }

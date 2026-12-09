@@ -1,8 +1,8 @@
 pub mod queue;
 
-use serde::{Deserialize, Serialize};
 use crate::detect::Format;
 use crate::settings::ConflictResolution;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -23,7 +23,6 @@ pub struct FileEntry {
     pub size: u64,
     pub detected_format: Option<Format>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

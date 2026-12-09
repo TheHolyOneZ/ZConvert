@@ -1,107 +1,106 @@
-import { motion, AnimatePresence } from "motion/react";
-import { ArrowRight, X } from "lucide-react";
-import { useJobStore } from "../store/jobStore";
-import { startJob, cancelJob } from "../ipc/commands";
+import { useLayoutEffect, useRef } from "react";
+import { ArrowRightLeft, Square } from "lucide-react";
+import { pendingTargets, useJobStore } from "../store/jobStore";
+import { convertAll, cancelAll } from "../lib/runner";
+import { DUR, EASE, dur, gsap } from "../lib/motion";
+import { baseName } from "./FileRow";
+import Kbd from "../ui/Kbd";
+
+function plural(n: number, one: string, many: string) {
+  return `${n} ${n === 1 ? one : many}`;
+}
 
 export default function ConvertBar() {
   const files = useJobStore((s) => s.files);
-  const settings = useJobStore((s) => s.settings);
-  const activeJobId = useJobStore((s) => s.activeJobId);
-  const startBatch = useJobStore((s) => s.startBatch);
-  const addToast = useJobStore((s) => s.addToast);
+  const sidecars = useJobStore((s) => s.sidecars);
+  const batch = useJobStore((s) => s.batch);
+  const defaultDir = useJobStore((s) => s.settings.defaultOutputDir);
+  const line = useRef<HTMLSpanElement>(null);
 
-  const filesToConvert = files.filter((f) =>
-    f.targets.length > 0 &&
-    f.targets.some((t) => {
-      const cs = f.conversions[t.id];
-      return !cs || cs.status === "pending" || cs.status === "failed";
-    })
+  const ready = files.map((f) => pendingTargets(f, sidecars).length).filter((n) => n > 0);
+  const outputs = ready.reduce((a, b) => a + b, 0);
+  const retries = files.reduce(
+    (a, f) => a + pendingTargets(f, sidecars).filter((format) => f.results[format]?.status === "failed").length,
+    0,
   );
+  const selected = files.reduce((a, f) => a + f.targets.length, 0);
+  const finished = batch
+    ? batch.items.filter(({ fileId, format }) => {
+        const status = files.find((f) => f.id === fileId)?.results[format]?.status;
+        return status === "done" || status === "failed" || status === "skipped";
+      }).length
+    : 0;
+  const total = batch?.items.length ?? 0;
+  const progress = total > 0 ? finished / total : 0;
 
-  const totalTargets = filesToConvert.reduce((acc, f) => acc + f.targets.filter((t) => {
-    const cs = f.conversions[t.id];
-    return !cs || cs.status === "pending" || cs.status === "failed";
-  }).length, 0);
-
-  const canConvert = filesToConvert.length > 0 && !activeJobId;
-
-  async function handleConvert() {
-    if (!canConvert) return;
-
-    const batchPrefix = crypto.randomUUID();
-    startBatch(batchPrefix, filesToConvert.length);
-
-    for (const file of filesToConvert) {
-      const pendingTargets = file.targets.filter((t) => {
-        const cs = file.conversions[t.id];
-        return !cs || cs.status === "pending" || cs.status === "failed";
-      });
-      if (!pendingTargets.length) continue;
-
-      await startJob({
-        id: `${batchPrefix}-${file.id}`,
-        files: [{ id: file.id, path: file.path, name: file.name, size: file.size, detectedFormat: file.detectedFormat }],
-        outputTargets: pendingTargets,
-        conflictResolution: settings.conflictResolution,
-        status: "running",
-      }).catch((err: unknown) => {
-        addToast({ type: "error", message: `Failed: ${err}` });
-      });
+  useLayoutEffect(() => {
+    if (!line.current) return;
+    if (!batch) {
+      gsap.to(line.current, { opacity: 0, duration: dur(DUR.ui), delay: dur(0.3) });
+      return;
     }
+    gsap.to(line.current, { opacity: 1, scaleX: Math.max(progress, 0.02), duration: dur(DUR.move), ease: EASE.settle });
+  }, [batch !== null, progress]);
+
+  useLayoutEffect(() => {
+    if (batch && line.current) gsap.set(line.current, { scaleX: 0.02 });
+  }, [batch?.id]);
+
+  let message: React.ReactNode;
+  if (batch?.cancelling) {
+    message = "Stopping after the file that is converting now…";
+  } else if (batch) {
+    message = (
+      <>
+        Converting <span className="num text-text-1">{Math.min(finished + 1, total)}</span> of{" "}
+        <span className="num">{total}</span>
+      </>
+    );
+  } else if (outputs > 0 && retries === outputs) {
+    message = `${plural(retries, "conversion", "conversions")} failed. Convert again to retry, or click a failed format to remove it.`;
+  } else if (outputs > 0) {
+    message = (
+      <>
+        <span className="num text-text-1">{plural(outputs, "new file", "new files")}</span> from{" "}
+        <span className="num">{plural(ready.length, "original", "originals")}</span>
+        {defaultDir ? (
+          <>
+            , saved to <span className="mono text-xs">{baseName(defaultDir)}</span> unless a file has its own folder
+          </>
+        ) : (
+          ", saved next to each original"
+        )}
+      </>
+    );
+  } else if (selected > 0) {
+    message = "Everything you picked is converted. Pick another format to make more copies.";
+  } else {
+    message = "Pick a format on a file to convert it. You can pick more than one.";
   }
-
-  async function handleCancel() {
-    if (!activeJobId) return;
-
-    for (const file of files) {
-      await cancelJob(`${activeJobId}-${file.id}`).catch(() => {});
-    }
-    useJobStore.getState().setActiveJobId(null);
-    addToast({ type: "info", message: "Conversion cancelled" });
-  }
-
-  if (files.length === 0) return null;
 
   return (
-    <div className="flex items-center gap-3 px-3 py-2.5 shrink-0"
-      style={{ borderTop: "1px solid var(--color-border)" }}>
-
-      <AnimatePresence mode="wait">
-        {activeJobId ? (
-          <motion.button
-            key="cancel"
-            initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }}
-            onClick={handleCancel}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all"
-            style={{ background: "var(--color-panel-strong)", color: "var(--color-text-muted)" }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(248,113,113,0.12)"; e.currentTarget.style.color = "#f87171"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = "var(--color-panel-strong)"; e.currentTarget.style.color = "var(--color-text-muted)"; }}
-          >
-            <X size={14} /> Cancel
-          </motion.button>
-        ) : (
-          <motion.button
-            key="convert"
-            initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }}
-            whileTap={canConvert ? { scale: 0.97 } : undefined}
-            onClick={handleConvert}
-            disabled={!canConvert}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all"
-            style={canConvert
-              ? { background: "var(--color-accent)", color: "#fff", boxShadow: "0 0 20px rgba(99,102,241,0.35)", cursor: "pointer" }
-              : { background: "var(--color-panel-strong)", color: "var(--color-text-subtle)", opacity: 0.5, cursor: "not-allowed" }
-            }
-            onMouseEnter={(e) => { if (canConvert) e.currentTarget.style.filter = "brightness(1.08)"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.filter = "none"; }}
-          >
-            <ArrowRight size={14} />
-            {canConvert
-              ? `Convert ${totalTargets} output${totalTargets === 1 ? "" : "s"} across ${filesToConvert.length} file${filesToConvert.length === 1 ? "" : "s"}`
-              : "Select output formats above"
-            }
-          </motion.button>
-        )}
-      </AnimatePresence>
-    </div>
+    <footer className="relative flex h-14 shrink-0 items-center gap-3 border-t border-line-1 bg-panel px-4">
+      <span
+        ref={line}
+        aria-hidden
+        className="absolute -top-px left-0 h-[2px] w-full origin-left bg-accent opacity-0"
+        style={{ transform: "scaleX(0)" }}
+      />
+      <p className="min-w-0 flex-1 truncate text-sm text-text-2" aria-live="polite">
+        {message}
+      </p>
+      {batch ? (
+        <button type="button" className="btn btn-secondary" disabled={batch.cancelling} onClick={cancelAll}>
+          <Square size={12} strokeWidth={2.4} />
+          {batch.cancelling ? "Stopping…" : "Stop"}
+        </button>
+      ) : (
+        <button type="button" className="btn btn-primary" disabled={outputs === 0} onClick={() => convertAll()}>
+          <ArrowRightLeft size={15} strokeWidth={1.9} />
+          {outputs > 0 ? `Convert ${outputs}` : "Convert"}
+          <Kbd>Ctrl Enter</Kbd>
+        </button>
+      )}
+    </footer>
   );
 }

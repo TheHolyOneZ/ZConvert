@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 pub mod commands;
 pub mod converters;
 pub mod detect;
@@ -8,10 +7,12 @@ pub mod presets;
 pub mod settings;
 pub mod sidecar;
 
+use commands::AppState;
+use job::queue::Limiter;
 use std::collections::HashMap;
 use std::sync::Arc;
+use tauri::Manager;
 use tokio::sync::Mutex;
-use commands::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -22,16 +23,17 @@ pub fn run() {
         )
         .init();
 
-    let state = AppState {
-        cancel_map: Arc::new(Mutex::new(HashMap::new())),
-    };
-
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_shell::init())
-        .manage(state)
+        .setup(|app| {
+            let saved = settings::load(app.handle());
+            app.manage(AppState {
+                cancel_map: Arc::new(Mutex::new(HashMap::new())),
+                limiter: Arc::new(Limiter::new(saved.max_parallel_jobs as usize)),
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::detect_files,
             commands::list_presets,
@@ -42,6 +44,7 @@ pub fn run() {
             commands::load_settings,
             commands::save_settings,
             commands::check_sidecars,
+            commands::thumbnail,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ZConvert");

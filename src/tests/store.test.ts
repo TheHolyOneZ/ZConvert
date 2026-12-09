@@ -1,258 +1,240 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { useJobStore } from "../store/jobStore";
-import type { FileState, Preset } from "../types/conversion";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { DEFAULT_SETTINGS, pendingTargets, useJobStore } from "../store/jobStore";
+import { cancelAll, convertAll, handleDone, handleProgress } from "../lib/runner";
+import { matches, when } from "../components/HistoryPanel";
+import type { ConversionJob, FileEntry, HistoryEntry, SidecarStatus } from "../types/conversion";
 
+const invokeMock = vi.mocked(invoke);
+let seq = 0;
 
-let _idCounter = 0;
-function uid(): string {
-  return `test-id-${_idCounter++}`;
+function entry(path: string, detectedFormat: FileEntry["detectedFormat"] = "jpeg"): FileEntry {
+  return { id: `id-${seq++}`, path, name: path.split("/").pop() ?? path, size: 1024, detectedFormat };
 }
 
-function makeFile(path: string, detectedFormat: FileState["detectedFormat"] = "jpeg"): FileState {
-  return {
-    id: uid(),
-    path,
-    name: path.split("/").pop() ?? path,
-    size: 1024,
-    detectedFormat,
-    conversions: {},
-    targets: [],
-  };
-}
+const allTools: SidecarStatus = { pandoc: true, soffice: true, heic: true, avif: true, pandocPath: null, sofficePath: null };
 
+function jobsStarted(): ConversionJob[] {
+  return invokeMock.mock.calls.filter(([cmd]) => cmd === "start_job").map(([, args]) => (args as { job: ConversionJob }).job);
+}
 
 beforeEach(() => {
+  invokeMock.mockReset();
+  invokeMock.mockResolvedValue(undefined);
+  localStorage.clear();
   useJobStore.setState({
     files: [],
     toasts: [],
-    activeJobId: null,
-    pendingBatchJobs: 0,
-    view: "drop",
+    history: [],
+    batch: null,
+    detecting: 0,
+    dragging: 0,
     panel: "convert",
+    settings: DEFAULT_SETTINGS,
+    sidecars: allTools,
   });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
 
-describe("addFiles", () => {
-  it("adds new files and switches to list view", () => {
+describe("the file list", () => {
+  it("adds new files and skips paths already listed", () => {
     const { addFiles } = useJobStore.getState();
-    addFiles([makeFile("/a/foo.jpg"), makeFile("/a/bar.png")]);
-    const { files, view } = useJobStore.getState();
-    expect(files.length).toBe(2);
-    expect(view).toBe("list");
+    expect(addFiles([entry("/a/foo.jpg"), entry("/a/bar.png", "png")])).toBe(2);
+    expect(addFiles([entry("/a/foo.jpg"), entry("/a/new.jpg")])).toBe(1);
+    expect(useJobStore.getState().files.map((f) => f.name)).toEqual(["foo.jpg", "bar.png", "new.jpg"]);
   });
 
-  it("deduplicates by path when adding the same file twice", () => {
-    const { addFiles } = useJobStore.getState();
-    const file = makeFile("/a/dupe.jpg");
-    addFiles([file]);
-    addFiles([{ ...file, id: uid() }]);
-    expect(useJobStore.getState().files.length).toBe(1);
+  it("toggles formats on and off and ignores formats the file can't become", () => {
+    const { addFiles, toggleTarget } = useJobStore.getState();
+    addFiles([entry("/a/photo.jpg")]);
+    const id = useJobStore.getState().files[0].id;
+    toggleTarget(id, "png");
+    toggleTarget(id, "web_p");
+    toggleTarget(id, "pdf");
+    expect(useJobStore.getState().files[0].targets).toEqual(["png", "web_p"]);
+    toggleTarget(id, "png");
+    expect(useJobStore.getState().files[0].targets).toEqual(["web_p"]);
   });
 
-  it("only adds fresh files when pre-existing file plus one new", () => {
-    const { addFiles } = useJobStore.getState();
-    const existing = makeFile("/a/existing.jpg");
-    addFiles([existing]);
-    const newFile = makeFile("/a/newfile.jpg");
-    addFiles([{ ...existing, id: uid() }, newFile]);
-    const { files } = useJobStore.getState();
-    expect(files.length).toBe(2);
-    expect(files.some((f) => f.path === newFile.path)).toBe(true);
-  });
-});
-
-
-describe("removeFile", () => {
-  it("removes the correct file by id", () => {
-    const { addFiles, removeFile } = useJobStore.getState();
-    const a = makeFile("/a/a.jpg");
-    const b = makeFile("/a/b.jpg");
-    addFiles([a, b]);
-    removeFile(a.id);
-    const { files } = useJobStore.getState();
-    expect(files.length).toBe(1);
-    expect(files[0].id).toBe(b.id);
+  it("keeps a folder picked before any format and uses it for the job", async () => {
+    const { addFiles, setFileOutputDir, toggleTarget } = useJobStore.getState();
+    addFiles([entry("/a/photo.jpg")]);
+    const id = useJobStore.getState().files[0].id;
+    setFileOutputDir(id, "/exports");
+    toggleTarget(id, "png");
+    expect(useJobStore.getState().files[0].outputDir).toBe("/exports");
+    await convertAll();
+    expect(jobsStarted()[0].outputTargets[0].outputDir).toBe("/exports");
   });
 
-  it("switches to drop view when last file is removed", () => {
-    const { addFiles, removeFile } = useJobStore.getState();
-    const f = makeFile("/a/only.jpg");
-    addFiles([f]);
-    expect(useJobStore.getState().view).toBe("list");
-    removeFile(f.id);
-    expect(useJobStore.getState().view).toBe("drop");
-    expect(useJobStore.getState().files.length).toBe(0);
+  it("falls back to the default folder from Settings", async () => {
+    useJobStore.setState({ settings: { ...DEFAULT_SETTINGS, defaultOutputDir: "/default" } });
+    const { addFiles, toggleTarget } = useJobStore.getState();
+    addFiles([entry("/a/photo.jpg")]);
+    toggleTarget(useJobStore.getState().files[0].id, "png");
+    await convertAll();
+    expect(jobsStarted()[0].outputTargets[0].outputDir).toBe("/default");
+  });
+
+  it("clears the list and can bring it back", () => {
+    const { addFiles, clearFiles, restoreFiles } = useJobStore.getState();
+    addFiles([entry("/a/1.jpg"), entry("/a/2.jpg")]);
+    const snapshot = clearFiles();
+    expect(useJobStore.getState().files).toHaveLength(0);
+    restoreFiles(snapshot);
+    expect(useJobStore.getState().files).toHaveLength(2);
   });
 });
 
+describe("what gets converted", () => {
+  it("skips done outputs and formats whose tool is missing", () => {
+    useJobStore.setState({ sidecars: { ...allTools, soffice: false } });
+    const { addFiles, toggleTarget, updateResult } = useJobStore.getState();
+    addFiles([entry("/a/report.docx", "docx")]);
+    const id = useJobStore.getState().files[0].id;
+    toggleTarget(id, "pdf");
+    toggleTarget(id, "html");
+    toggleTarget(id, "txt");
+    updateResult(id, "txt", { status: "done", outputPath: "/a/report.txt" });
+    const file = useJobStore.getState().files[0];
+    expect(pendingTargets(file, useJobStore.getState().sidecars)).toEqual(["html"]);
+  });
 
-describe("clearFiles", () => {
-  it("resets files array and switches to drop view", () => {
-    const { addFiles, clearFiles } = useJobStore.getState();
-    addFiles([makeFile("/a/x.jpg"), makeFile("/a/y.jpg")]);
-    clearFiles();
-    const { files, view } = useJobStore.getState();
-    expect(files).toEqual([]);
-    expect(view).toBe("drop");
+  it("offers nothing for a HEIC photo when there is no HEIC decoder", () => {
+    useJobStore.setState({ sidecars: { ...allTools, heic: false } });
+    const { addFiles, toggleTarget } = useJobStore.getState();
+    addFiles([entry("/a/IMG_1.heic", "heic")]);
+    const id = useJobStore.getState().files[0].id;
+    toggleTarget(id, "jpeg");
+    expect(pendingTargets(useJobStore.getState().files[0], useJobStore.getState().sidecars)).toEqual([]);
+  });
+
+  it("sends one job per file with every picked format", async () => {
+    const { addFiles, toggleTarget } = useJobStore.getState();
+    addFiles([entry("/a/1.jpg"), entry("/a/2.png", "png"), entry("/a/3.jpg")]);
+    const [a, b] = useJobStore.getState().files;
+    toggleTarget(a.id, "png");
+    toggleTarget(a.id, "avif");
+    toggleTarget(b.id, "jpeg");
+    await convertAll();
+    const jobs = jobsStarted();
+    expect(jobs).toHaveLength(2);
+    expect(jobs[0].outputTargets.map((t) => t.format)).toEqual(["png", "avif"]);
+    expect(jobs[0].outputTargets[0].quality).toBe(DEFAULT_SETTINGS.defaultQuality);
+    expect(Object.keys(useJobStore.getState().batch?.jobs ?? {})).toHaveLength(2);
   });
 });
 
+describe("a running batch", () => {
+  async function startTwo() {
+    const { addFiles, toggleTarget } = useJobStore.getState();
+    addFiles([entry("/a/1.jpg"), entry("/a/2.jpg")]);
+    for (const f of useJobStore.getState().files) toggleTarget(f.id, "png");
+    await convertAll();
+    return jobsStarted().map((j) => j.id);
+  }
 
-describe("toggleFileTarget", () => {
-  it("adds a target when toggled on", () => {
-    const { addFiles, toggleFileTarget } = useJobStore.getState();
-    const file = makeFile("/a/img.jpg", "jpeg");
-    addFiles([file]);
-    toggleFileTarget(file.id, "png");
-    const updated = useJobStore.getState().files.find((f) => f.id === file.id)!;
-    expect(updated.targets.length).toBe(1);
-    expect(updated.targets[0].format).toBe("png");
+  it("stays running after Stop until every job reports back", async () => {
+    const [first, second] = await startTwo();
+    cancelAll();
+    expect(useJobStore.getState().batch?.cancelling).toBe(true);
+    expect(invokeMock.mock.calls.filter(([c]) => c === "cancel_job")).toHaveLength(2);
+
+    const fileId = useJobStore.getState().files[0].id;
+    handleProgress({ jobId: first, fileId, targetId: "png", fileIndex: 0, fileTotal: 1, targetIndex: 0, targetTotal: 1, status: "done", outputPath: "/a/1.png", error: null });
+    handleDone(first);
+    expect(useJobStore.getState().batch).not.toBeNull();
+    expect(useJobStore.getState().history.map((h) => h.outputPath)).toEqual(["/a/1.png"]);
+
+    handleDone(second);
+    expect(useJobStore.getState().batch).toBeNull();
+    expect(useJobStore.getState().files[1].results.png?.status).toBe("skipped");
+    expect(useJobStore.getState().toasts.at(-1)?.message).toBe("Stopped. 1 file saved before that.");
   });
 
-  it("removes a target when toggled off", () => {
-    const { addFiles, toggleFileTarget } = useJobStore.getState();
-    const file = makeFile("/a/img.jpg", "jpeg");
-    addFiles([file]);
-    toggleFileTarget(file.id, "png");
-    toggleFileTarget(file.id, "png");
-    const updated = useJobStore.getState().files.find((f) => f.id === file.id)!;
-    expect(updated.targets.length).toBe(0);
+  it("records failures with their reason and says so when done", async () => {
+    const [first, second] = await startTwo();
+    const [a, b] = useJobStore.getState().files;
+    handleProgress({ jobId: first, fileId: a.id, targetId: "png", fileIndex: 0, fileTotal: 1, targetIndex: 0, targetTotal: 1, status: "done", outputPath: "/a/1.png", error: null });
+    handleProgress({ jobId: second, fileId: b.id, targetId: "png", fileIndex: 0, fileTotal: 1, targetIndex: 0, targetTotal: 1, status: "failed", outputPath: null, error: "Could not read this image." });
+    handleDone(first);
+    handleDone(second);
+    expect(useJobStore.getState().files[1].results.png?.error).toBe("Could not read this image.");
+    expect(useJobStore.getState().history.find((h) => h.status === "failed")?.error).toBe("Could not read this image.");
+    expect(useJobStore.getState().toasts.at(-1)?.tone).toBe("error");
   });
 
-  it("can have multiple targets on the same file", () => {
-    const { addFiles, toggleFileTarget } = useJobStore.getState();
-    const file = makeFile("/a/img.jpg", "jpeg");
-    addFiles([file]);
-    toggleFileTarget(file.id, "png");
-    toggleFileTarget(file.id, "web_p");
-    const updated = useJobStore.getState().files.find((f) => f.id === file.id)!;
-    expect(updated.targets.length).toBe(2);
-  });
-});
-
-
-describe("applyPreset", () => {
-  const testPreset: Preset = {
-    id: "p1",
-    name: "Web",
-    targetFormat: "png",
-    quality: 82,
-    maxDimension: null,
-    stripMetadata: true,
-    builtin: true,
-  };
-
-  it("adds a target to compatible files", () => {
-    const { addFiles, applyPreset } = useJobStore.getState();
-    addFiles([makeFile("/a/img.jpg", "jpeg")]);
-    applyPreset(testPreset);
-    const { files } = useJobStore.getState();
-    expect(files[0].targets.length).toBe(1);
-    expect(files[0].targets[0].format).toBe("png");
-    expect(files[0].targets[0].quality).toBe(82);
+  it("ignores done events from jobs it did not start", async () => {
+    await startTwo();
+    handleDone("someone-else");
+    expect(Object.keys(useJobStore.getState().batch?.jobs ?? {})).toHaveLength(2);
   });
 
-  it("does not duplicate when applied twice for the same format", () => {
-    const { addFiles, applyPreset } = useJobStore.getState();
-    addFiles([makeFile("/a/img.jpg", "jpeg")]);
-    applyPreset(testPreset);
-    applyPreset(testPreset);
-    const { files } = useJobStore.getState();
-    expect(files[0].targets.length).toBe(1);
-  });
-
-  it("does not add target to files with incompatible format", () => {
-    const { addFiles, applyPreset } = useJobStore.getState();
-    addFiles([makeFile("/a/doc.csv", "csv")]);
-    applyPreset(testPreset);
-    const { files } = useJobStore.getState();
-    expect(files[0].targets.length).toBe(0);
+  it("does not start a second batch while one runs", async () => {
+    await startTwo();
+    await convertAll();
+    expect(jobsStarted()).toHaveLength(2);
   });
 });
 
+describe("history", () => {
+  const sample = (over: Partial<HistoryEntry>): HistoryEntry => ({
+    id: String(seq++),
+    timestamp: Date.now(),
+    fileName: "report.docx",
+    sourcePath: "/a/report.docx",
+    detectedFormat: "docx",
+    targetFormat: "pdf",
+    outputPath: "/a/report.pdf",
+    status: "done",
+    error: null,
+    ...over,
+  });
 
-describe("updateConversion", () => {
-  it("updates nested conversions for a file", () => {
-    const { addFiles, updateConversion } = useJobStore.getState();
-    const file = makeFile("/a/img.jpg");
-    addFiles([file]);
-    updateConversion(file.id, "target-1", {
-      status: "done",
-      outputPath: "/out.jpg",
-      error: null,
-    });
-    const updated = useJobStore.getState().files.find((f) => f.id === file.id)!;
-    expect(updated.conversions["target-1"].status).toBe("done");
-    expect(updated.conversions["target-1"].outputPath).toBe("/out.jpg");
+  it("is kept between sessions", () => {
+    useJobStore.getState().addHistory([sample({})]);
+    expect(localStorage.getItem("zconvert-history")).toContain("report.docx");
+  });
+
+  it("can be cleared and restored", () => {
+    useJobStore.getState().addHistory([sample({}), sample({ fileName: "b.md" })]);
+    const snapshot = useJobStore.getState().clearHistory();
+    expect(useJobStore.getState().history).toHaveLength(0);
+    useJobStore.getState().restoreHistory(snapshot);
+    expect(useJobStore.getState().history).toHaveLength(2);
+  });
+
+  it("matches names, formats and failures", () => {
+    const failed = sample({ status: "failed", error: "LibreOffice is not installed." });
+    expect(matches(failed, "report pdf")).toBe(true);
+    expect(matches(failed, "failed")).toBe(true);
+    expect(matches(failed, "libreoffice")).toBe(true);
+    expect(matches(failed, "png")).toBe(false);
+    expect(matches(failed, "")).toBe(true);
+  });
+
+  it("says when in words", () => {
+    const now = new Date(2026, 11, 9, 15, 0).getTime();
+    expect(when(now - 20_000, now)).toBe("Just now");
+    expect(when(now - 5 * 60_000, now)).toBe("5 min ago");
+    expect(when(now - 3 * 3_600_000, now)).toMatch(/^Today /);
+    expect(when(now - 24 * 3_600_000, now)).toMatch(/^Yesterday /);
   });
 });
 
-
-describe("startBatch / oneBatchJobDone", () => {
-  it("sets activeJobId and pendingBatchJobs", () => {
-    useJobStore.getState().startBatch("batch-1", 3);
-    expect(useJobStore.getState().activeJobId).toBe("batch-1");
-    expect(useJobStore.getState().pendingBatchJobs).toBe(3);
-  });
-
-  it("returns false and decrements until last job", () => {
-    useJobStore.getState().startBatch("batch-1", 2);
-    const result1 = useJobStore.getState().oneBatchJobDone();
-    expect(result1).toBe(false);
-    expect(useJobStore.getState().pendingBatchJobs).toBe(1);
-    expect(useJobStore.getState().activeJobId).toBe("batch-1");
-  });
-
-  it("returns true and clears activeJobId when last job done", () => {
-    useJobStore.getState().startBatch("batch-1", 1);
-    const result = useJobStore.getState().oneBatchJobDone();
-    expect(result).toBe(true);
-    expect(useJobStore.getState().pendingBatchJobs).toBe(0);
-    expect(useJobStore.getState().activeJobId).toBeNull();
-  });
-});
-
-
-describe("updateSettings", () => {
-  it("merges partial settings without overwriting unchanged fields", () => {
-    useJobStore.getState().updateSettings({ defaultQuality: 72 });
-    const { settings } = useJobStore.getState();
-    expect(settings.defaultQuality).toBe(72);
-    expect(settings.stripMetadataDefault).toBe(true);
-    expect(settings.maxParallelJobs).toBe(4);
-  });
-});
-
-
-describe("toasts", () => {
-  it("addToast appends to the list", () => {
-    useJobStore.getState().addToast({ type: "success", message: "done" });
-    expect(useJobStore.getState().toasts.length).toBe(1);
-    expect(useJobStore.getState().toasts[0].message).toBe("done");
-    expect(useJobStore.getState().toasts[0].type).toBe("success");
-  });
-
-  it("removeToast removes by id and keeps the other", () => {
-    const { addToast, removeToast } = useJobStore.getState();
-    addToast({ type: "info", message: "first" });
-    addToast({ type: "error", message: "second" });
-    const toasts = useJobStore.getState().toasts;
-    expect(toasts.length).toBe(2);
-    const firstId = toasts[0].id;
-    removeToast(firstId);
-    const remaining = useJobStore.getState().toasts;
-    expect(remaining.length).toBe(1);
-    expect(remaining[0].message).toBe("second");
-  });
-});
-
-
-describe("setActiveJobId", () => {
-  it("sets and clears activeJobId", () => {
-    useJobStore.getState().setActiveJobId("job-1");
-    expect(useJobStore.getState().activeJobId).toBe("job-1");
-    useJobStore.getState().setActiveJobId(null);
-    expect(useJobStore.getState().activeJobId).toBeNull();
+describe("settings", () => {
+  it("saves once after a burst of changes", () => {
+    vi.useFakeTimers();
+    const { updateSettings } = useJobStore.getState();
+    updateSettings({ defaultQuality: 60 });
+    updateSettings({ defaultQuality: 70 });
+    updateSettings({ theme: "light" });
+    vi.advanceTimersByTime(400);
+    const saves = invokeMock.mock.calls.filter(([c]) => c === "save_settings");
+    expect(saves).toHaveLength(1);
+    expect((saves[0][1] as { cfg: { defaultQuality: number; theme: string } }).cfg).toMatchObject({ defaultQuality: 70, theme: "light" });
   });
 });

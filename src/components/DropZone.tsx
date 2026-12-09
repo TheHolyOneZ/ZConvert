@@ -1,125 +1,58 @@
-import { useEffect, useRef, useState } from "react";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { motion, AnimatePresence } from "motion/react";
-import { Upload, FolderOpen } from "lucide-react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { detectFiles } from "../ipc/commands";
+import { FolderOpen } from "lucide-react";
 import { useJobStore } from "../store/jobStore";
-import type { FileState } from "../types/conversion";
+import { formatLabel, READABLE } from "../lib/formats";
+import { chooseFiles } from "../lib/runner";
+import Kbd from "../ui/Kbd";
 
 export default function DropZone() {
-  const [hovering, setHovering] = useState(false);
-  const [detecting, setDetecting] = useState(false);
-  const addFiles = useJobStore((s) => s.addFiles);
-  const unlistenRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    const win = getCurrentWebviewWindow();
-    win.onDragDropEvent((e) => {
-      const { type } = e.payload;
-      if (type === "enter" || type === "over") setHovering(true);
-      else if (type === "leave") setHovering(false);
-      else if (type === "drop") {
-        setHovering(false);
-        const paths: string[] = (e.payload as any).paths ?? [];
-        if (paths.length > 0) handlePaths(paths);
-      }
-    }).then((u) => { unlistenRef.current = u; });
-    return () => { unlistenRef.current?.(); };
-  }, []);
-
-  async function handlePaths(paths: string[]) {
-    setDetecting(true);
-    try {
-      const entries = await detectFiles(paths);
-      const states: FileState[] = entries.map((e) => ({ ...e, conversions: {}, targets: [] }));
-      addFiles(states);
-    } finally {
-      setDetecting(false);
-    }
-  }
-
-  async function handleBrowse() {
-    const selected = await open({ multiple: true, filters: [{ name: "All Files", extensions: ["*"] }] });
-    if (!selected) return;
-    const paths = Array.isArray(selected) ? selected : [selected];
-    if (paths.length > 0) handlePaths(paths);
-  }
+  const dragging = useJobStore((s) => s.dragging);
+  const detecting = useJobStore((s) => s.detecting);
 
   return (
-    <div className="flex-1 flex items-center justify-center p-8">
-      <motion.div
-        animate={hovering ? { scale: 1.015 } : { scale: 1 }}
-        transition={{ type: "spring", stiffness: 380, damping: 28 }}
-        className="w-full max-w-md"
-      >
-        <div
-          onClick={handleBrowse}
-          className="relative rounded-2xl cursor-pointer transition-all duration-200 overflow-hidden"
-          style={{
-            border: `1.5px dashed ${hovering ? "var(--color-accent)" : "var(--color-border)"}`,
-            background: hovering ? "rgba(99,102,241,0.06)" : "var(--color-panel)",
-            backdropFilter: "blur(28px) saturate(180%)",
-            WebkitBackdropFilter: "blur(28px) saturate(180%)",
-            boxShadow: hovering
-              ? "0 0 40px rgba(99,102,241,0.18), inset 0 1px 0 rgba(255,255,255,0.06)"
-              : "0 8px 32px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.05)",
-          }}
-        >
-          <AnimatePresence>
-            {hovering && (
-              <motion.div
-                initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                className="absolute inset-0 pointer-events-none rounded-2xl"
-                style={{ background: "radial-gradient(ellipse 70% 50% at 50% 0%, rgba(99,102,241,0.15) 0%, transparent 70%)" }}
-              />
-            )}
-          </AnimatePresence>
-
-          <div className="relative flex flex-col items-center gap-5 py-14 px-10">
-            <AnimatePresence mode="wait">
-              <motion.div key={hovering ? "h" : "i"}
-                initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.14 }}
-                className="flex flex-col items-center gap-4"
-              >
-                <motion.div
-                  animate={hovering ? { scale: 1.1 } : { scale: 1 }}
-                  transition={{ type: "spring", stiffness: 400, damping: 20 }}
-                  className="w-16 h-16 rounded-2xl flex items-center justify-center"
-                  style={{
-                    background: hovering ? "var(--color-accent)" : "var(--color-panel-strong)",
-                    boxShadow: hovering ? "0 0 28px rgba(99,102,241,0.5)" : "none",
-                  }}
-                >
-                  {hovering
-                    ? <Upload size={26} color="#fff" />
-                    : <FolderOpen size={26} style={{ color: "var(--color-text-muted)" }} />}
-                </motion.div>
-
-                <div className="text-center space-y-1.5">
-                  <p className="text-[15px] font-semibold" style={{ color: "var(--color-text)" }}>
-                    {hovering ? "Release to add files" : "Drop files here"}
-                  </p>
-                  <p className="text-sm" style={{ color: "var(--color-text-muted)" }}>
-                    {hovering ? "Files will be queued" : "or click to browse"}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs"
-                  style={{ background: "var(--color-panel-strong)", color: "var(--color-text-subtle)", border: "1px solid var(--color-border-light)" }}>
-                  Images · Documents · Data
-                </div>
-                {detecting && (
-                  <div className="text-xs mt-2" style={{ color: "var(--color-text-subtle)" }}>
-                    Detecting formats…
-                  </div>
-                )}
-              </motion.div>
-            </AnimatePresence>
-          </div>
+    <section
+      data-dragging={dragging > 0}
+      aria-label="Add files"
+      className="drop-target flex h-full flex-col overflow-y-auto bg-panel transition-[background-color,box-shadow] duration-[var(--dur-ui)]"
+    >
+      <div className="m-auto w-full max-w-[600px] px-8 py-10">
+        <h1 className="text-xl font-[650] tracking-[-0.012em] text-text-1">
+          {dragging > 0
+            ? `Release to add ${dragging} ${dragging === 1 ? "file" : "files"}`
+            : detecting > 0
+              ? `Reading ${detecting} ${detecting === 1 ? "file" : "files"}…`
+              : "Drop files here to convert them"}
+        </h1>
+        <p className="mt-1.5 max-w-[52ch] text-sm text-text-2">
+          Photos, documents, spreadsheets and data files. You pick the new format for each file, and it is saved next
+          to the original.
+        </p>
+        <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <button type="button" className="btn btn-primary" onClick={() => chooseFiles()}>
+            <FolderOpen size={15} strokeWidth={1.9} />
+            Choose files
+            <Kbd>Ctrl O</Kbd>
+          </button>
+          <span className="text-xs text-text-3">or drag them anywhere into this window</span>
         </div>
-      </motion.div>
-    </div>
+
+        <div className="mt-9 grid grid-cols-[1.05fr_1.35fr_0.6fr] overflow-hidden rounded-pop shadow-[inset_0_0_0_1px_var(--line-2)]">
+          {READABLE.map((group, i) => (
+            <div key={group.label} className={`p-3.5 ${i > 0 ? "shadow-[inset_1px_0_0_var(--line-2)]" : ""}`}>
+              <h2 className="mb-2.5 text-xs font-[550] text-text-3">{group.label}</h2>
+              <ul className="flex flex-wrap gap-1.5" aria-label={`${group.label} ZConvert can read`}>
+                {group.formats.map((format) => (
+                  <li key={format} className="sort sort-source min-w-0 px-2">
+                    {formatLabel(format)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+        <p className="mt-2.5 text-xs text-text-3">
+          Making PDFs, and opening DOC, PPT and PPTX files, needs LibreOffice on this computer.
+        </p>
+      </div>
+    </section>
   );
 }

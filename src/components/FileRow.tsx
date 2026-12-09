@@ -1,191 +1,282 @@
-import { motion, AnimatePresence } from "motion/react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { useRef } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FileText, Image, Database, X, CheckCircle2, AlertCircle, Loader2, Plus, FolderOpen } from "lucide-react";
-import type { FileState } from "../types/conversion";
-import { getFormatInfo, formatFileSize, CONVERTIBLE_TO } from "../lib/formats";
+import {
+  ArrowRight,
+  Braces,
+  Check,
+  CircleAlert,
+  FileText,
+  FolderOutput,
+  Image as ImageIcon,
+  RotateCcw,
+  X,
+} from "lucide-react";
+import type { FileItem, Format } from "../types/conversion";
+import {
+  TOOL_NAME,
+  canDecode,
+  formatFileSize,
+  formatLabel,
+  getFormatInfo,
+  targetsFor,
+  toolFor,
+  toolReady,
+} from "../lib/formats";
 import { revealFile } from "../ipc/commands";
 import { useJobStore } from "../store/jobStore";
+import { useThumbnail } from "../lib/thumbs";
+import { DUR, EASE, dur, gsap } from "../lib/motion";
+import Tooltip from "../ui/Tooltip";
 
-interface Props {
-  file: FileState;
-  index: number;
+type ChipState = "idle" | "set" | "running" | "done" | "failed" | "skipped" | "unavailable";
+
+export function baseName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-const CATEGORY_ICON = {
-  image: Image,
-  document: FileText,
-  data: Database,
-};
+export function parentDir(path: string): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return cut > 0 ? path.slice(0, cut) : path;
+}
 
-const PREVIEWABLE = new Set(["jpeg", "png", "web_p", "bmp", "gif", "avif", "tiff"]);
+function joinWords(items: React.ReactNode[]): React.ReactNode[] {
+  return items.flatMap((item, i) => {
+    if (i === 0) return [item];
+    return [i === items.length - 1 ? " and " : ", ", item];
+  });
+}
 
-export default function FileRow({ file, index }: Props) {
-  const removeFile = useJobStore((s) => s.removeFile);
-  const toggleFileTarget = useJobStore((s) => s.toggleFileTarget);
+const CATEGORY_ICON = { image: ImageIcon, document: FileText, data: Braces };
+
+export default function FileRow({ file }: { file: FileItem }) {
+  const sidecars = useJobStore((s) => s.sidecars);
+  const batch = useJobStore((s) => s.batch);
+  const defaultDir = useJobStore((s) => s.settings.defaultOutputDir);
+  const toggleTarget = useJobStore((s) => s.toggleTarget);
   const setFileOutputDir = useJobStore((s) => s.setFileOutputDir);
-  const activeJobId = useJobStore((s) => s.activeJobId);
-  const isRunning = !!activeJobId;
+  const removeFile = useJobStore((s) => s.removeFile);
+  const rowRef = useRef<HTMLDivElement>(null);
 
-  const outputDir = file.targets[0]?.outputDir ?? null;
-  const outputDirLabel = outputDir ? (outputDir.split(/[\\/]/).pop() ?? outputDir) : null;
+  const running = batch !== null;
+  const from = file.detectedFormat;
+  const info = from ? getFormatInfo(from) : undefined;
+  const offered = targetsFor(from);
+  const decodable = from ? canDecode(from, sidecars) : false;
+  const thumb = useThumbnail(file.path, info?.category === "image" && decodable);
+  const Icon = info ? CATEGORY_ICON[info.category] : FileText;
+  const folder = file.outputDir ?? defaultDir;
 
-  async function pickOutputDir() {
-    if (isRunning) return;
-    const dir = await open({ directory: true, multiple: false });
-    if (typeof dir === "string") setFileOutputDir(file.id, dir);
-    else if (dir === null && outputDir !== null) setFileOutputDir(file.id, null);
+  function stateOf(format: Format): ChipState {
+    if (!from || !decodable) return "unavailable";
+    const tool = toolFor(from, format);
+    if (tool && !toolReady(tool, sidecars)) return "unavailable";
+    const result = file.results[format];
+    if (result?.status === "converting") return "running";
+    if (result?.status === "done") return "done";
+    if (result?.status === "failed") return "failed";
+    if (result?.status === "skipped" && file.targets.includes(format)) return "skipped";
+    return file.targets.includes(format) ? "set" : "idle";
   }
 
-  const fmtInfo = file.detectedFormat ? getFormatInfo(file.detectedFormat) : null;
-  const CategoryIcon = fmtInfo ? CATEGORY_ICON[fmtInfo.category] : FileText;
-  const canPreview = file.detectedFormat !== null && PREVIEWABLE.has(file.detectedFormat);
-  const thumbnailSrc = canPreview ? convertFileSrc(file.path) : null;
+  async function pickFolder() {
+    const dir = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: folder ?? parentDir(file.path),
+      title: `Choose where converted copies of ${file.name} go`,
+    });
+    if (typeof dir === "string") setFileOutputDir(file.id, dir);
+  }
 
-  const availableFormats = file.detectedFormat ? (CONVERTIBLE_TO[file.detectedFormat] ?? []) : [];
+  function remove() {
+    const el = rowRef.current;
+    if (!el) return removeFile(file.id);
+    gsap.to(el, {
+      height: 0,
+      opacity: 0,
+      paddingTop: 0,
+      paddingBottom: 0,
+      duration: dur(DUR.ui),
+      ease: EASE.exit,
+      onComplete: () => removeFile(file.id),
+    });
+  }
+
+  const saved = offered.filter((f) => file.results[f]?.status === "done" && file.results[f]?.outputPath);
+  const failed = offered.filter((f) => file.results[f]?.status === "failed");
+  const skipped = offered.filter((f) => file.results[f]?.status === "skipped" && file.results[f]?.error);
 
   return (
-    <motion.div
-      layout
-      initial={{ opacity: 0, x: -12 }}
-      animate={{ opacity: 1, x: 0 }}
-      exit={{ opacity: 0, x: 12, height: 0, marginBottom: 0 }}
-      transition={{ duration: 0.18, delay: index * 0.025 }}
-      className="group relative flex items-start gap-3 px-3 py-2.5 rounded-xl transition-all duration-150"
-      style={{ background: "transparent" }}
-      onMouseEnter={(e) => { e.currentTarget.style.background = "var(--color-panel-hover)"; }}
-      onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-    >
-
-      <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 overflow-hidden mt-0.5"
-        style={{ background: "var(--color-panel-strong)", color: "var(--color-text-muted)" }}>
-        {thumbnailSrc ? (
-          <img
-            src={thumbnailSrc}
-            alt=""
-            className="w-full h-full object-cover"
-            onError={(e) => {
-              e.currentTarget.style.display = "none";
-              e.currentTarget.parentElement!.querySelector(".fallback-icon")!.removeAttribute("hidden");
-            }}
-          />
-        ) : null}
-        <span className="fallback-icon" hidden={!!thumbnailSrc}>
-          <CategoryIcon size={16} />
-        </span>
+    <div ref={rowRef} className="row flex gap-3 overflow-hidden px-4 py-3">
+      <div className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-control bg-sunken text-text-3 shadow-[inset_0_0_0_1px_var(--line-1)]">
+        {thumb ? <img src={thumb} alt="" className="size-full object-cover" draggable={false} /> : <Icon size={16} strokeWidth={1.75} />}
       </div>
 
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <Tooltip label={<span className="mono text-2xs">{file.path}</span>}>
+            <span tabIndex={-1} className="selectable truncate text-sm font-[550] text-text-1">
+              {file.name}
+            </span>
+          </Tooltip>
+          <span className="mono num shrink-0 text-2xs text-text-3">{formatFileSize(file.size)}</span>
+        </div>
 
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-medium truncate" style={{ color: "var(--color-text)" }}>
-          {file.name}
-        </p>
-        <p className="text-xs mt-0.5" style={{ color: "var(--color-text-subtle)" }}>
-          {fmtInfo?.label ?? "Unknown"} · {formatFileSize(file.size)}
-        </p>
-
-
-        {availableFormats.length > 0 && (
-          <div className="flex flex-wrap gap-1 mt-1.5">
-            {availableFormats.map((fmt) => {
-              const target = file.targets.find((t) => t.format === fmt);
-              const cs = target ? file.conversions[target.id] : undefined;
-              const status = cs?.status;
-              const isSelected = !!target;
-
-              const fmtLabel = getFormatInfo(fmt)?.label ?? fmt;
-
-
-              const color =
-                status === "done"       ? "var(--color-success)"  :
-                status === "failed"     ? "var(--color-error)"    :
-                status === "converting" ? "var(--color-accent)"   :
-                isSelected              ? "var(--color-accent)"   :
-                "var(--color-text-subtle)";
-
-              const bg =
-                status === "done"   ? "rgba(34,197,94,0.08)"    :
-                status === "failed" ? "rgba(248,113,113,0.08)"  :
-                isSelected          ? "var(--color-accent-dim)"  :
-                "var(--color-panel-strong)";
-
-              const border = isSelected || status
-                ? `1px solid ${color}40`
-                : "1px solid var(--color-border-light)";
-
-              function handleClick() {
-                if (isRunning) {
-                  if (status === "done" && cs?.outputPath) revealFile(cs.outputPath);
-                  return;
-                }
-                toggleFileTarget(file.id, fmt);
-              }
-
-              return (
-                <button
-                  key={fmt}
-                  onClick={handleClick}
-                  title={
-                    status === "failed" ? (cs?.error ?? "Failed") :
-                    status === "done" && cs?.outputPath ? `→ ${cs.outputPath}` :
-                    isSelected ? `Remove ${fmtLabel}` : `Add ${fmtLabel}`
-                  }
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium transition-all duration-150"
-                  style={{ background: bg, border, color, cursor: isRunning && status !== "done" ? "default" : "pointer" }}
-                >
-                  {status === "converting" && <Loader2 size={9} className="animate-spin" />}
-                  {status === "done"        && <CheckCircle2 size={9} />}
-                  {status === "failed"      && <AlertCircle size={9} />}
-                  {!status && !isSelected   && <Plus size={8} />}
-                  {fmtLabel}
-                </button>
-              );
-            })}
+        {offered.length > 0 ? (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5" role="group" aria-label={`Convert ${file.name} to`}>
+            <span className="sort sort-source" aria-label={`From ${formatLabel(from)}`}>
+              {formatLabel(from)}
+            </span>
+            <ArrowRight size={14} strokeWidth={1.75} className="mx-0.5 text-text-4" aria-hidden />
+            {offered.map((format) => (
+              <Chip
+                key={format}
+                file={file}
+                format={format}
+                state={stateOf(format)}
+                running={running}
+                onToggle={() => toggleTarget(file.id, format)}
+              />
+            ))}
           </div>
+        ) : (
+          <p className="mt-1.5 text-xs text-text-3">ZConvert can't read this kind of file, so there is nothing to convert it to.</p>
         )}
 
-        {availableFormats.length === 0 && (
-          <p className="text-[10px] mt-1" style={{ color: "var(--color-text-subtle)" }}>
-            No supported output formats
+        {saved.length > 0 && (
+          <p className="mt-2 text-xs text-text-2">
+            Saved{" "}
+            {joinWords(
+              saved.map((f) => {
+                const path = file.results[f]?.outputPath ?? "";
+                return (
+                  <Tooltip key={f} label="Show in folder">
+                    <button type="button" className="link mono text-xs" onClick={() => revealFile(path)}>
+                      {baseName(path)}
+                    </button>
+                  </Tooltip>
+                );
+              }),
+            )}
           </p>
         )}
-
-
-        {!isRunning && (
-          <button
-            onClick={pickOutputDir}
-            className="flex items-center gap-1 mt-1.5 text-[10px] transition-all duration-150"
-            style={{ color: "var(--color-text-subtle)" }}
-            onMouseEnter={(e) => { e.currentTarget.style.color = "var(--color-text-muted)"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.color = "var(--color-text-subtle)"; }}
-          >
-            <FolderOpen size={9} />
-            {outputDirLabel ?? "Save next to source"}
-          </button>
-        )}
-        {isRunning && outputDirLabel && (
-          <p className="text-[10px] mt-1.5 flex items-center gap-1" style={{ color: "var(--color-text-subtle)" }}>
-            <FolderOpen size={9} />
-            {outputDirLabel}
+        {failed.map((f) => (
+          <p key={f} className="selectable mt-1.5 flex gap-1.5 text-xs text-danger">
+            <CircleAlert size={13} strokeWidth={2} className="mt-[1.5px] shrink-0" aria-hidden />
+            <span>
+              <span className="mono font-[600]">{formatLabel(f)}</span> {file.results[f]?.error ?? "Failed for an unknown reason."}
+            </span>
           </p>
-        )}
+        ))}
+        {skipped.map((f) => (
+          <p key={f} className="mt-1.5 text-xs text-text-3">
+            <span className="mono font-[600]">{formatLabel(f)}</span> {file.results[f]?.error}
+          </p>
+        ))}
       </div>
 
-      <AnimatePresence>
-        {!isRunning && (
-          <motion.button
-            initial={{ opacity: 0 }} animate={{ opacity: 0 }} whileHover={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => removeFile(file.id)}
-            className="mt-0.5 w-6 h-6 rounded-lg flex items-center justify-center group-hover:opacity-100 transition-all"
-            style={{ color: "var(--color-text-subtle)", background: "transparent" }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = "var(--color-panel-strong)"; e.currentTarget.style.color = "var(--color-text)"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "var(--color-text-subtle)"; }}
-          >
-            <X size={12} />
-          </motion.button>
+      <div className="flex shrink-0 items-start gap-0.5">
+        <Tooltip
+          label={
+            folder ? (
+              <span>
+                Saves to <span className="mono text-2xs">{folder}</span>
+              </span>
+            ) : (
+              <span>
+                Saves next to the original in <span className="mono text-2xs">{parentDir(file.path)}</span>
+              </span>
+            )
+          }
+        >
+          <button type="button" className="btn btn-sm btn-quiet max-w-[200px] px-2" disabled={running} onClick={pickFolder}>
+            <FolderOutput size={14} strokeWidth={1.75} className="shrink-0" />
+            <span className="hidden truncate @[620px]:inline">{folder ? baseName(folder) : "Next to original"}</span>
+          </button>
+        </Tooltip>
+        {file.outputDir && !running && (
+          <Tooltip label="Save next to the original again">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Save next to the original again"
+              onClick={() => setFileOutputDir(file.id, null)}
+            >
+              <RotateCcw size={13} strokeWidth={1.75} />
+            </button>
+          </Tooltip>
         )}
-      </AnimatePresence>
-    </motion.div>
+        <Tooltip label="Remove from the list">
+          <button
+            type="button"
+            className="icon-btn reveal-on-row"
+            aria-label={`Remove ${file.name} from the list`}
+            disabled={running}
+            onClick={remove}
+          >
+            <X size={15} strokeWidth={1.75} />
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+}
+
+interface ChipProps {
+  file: FileItem;
+  format: Format;
+  state: ChipState;
+  running: boolean;
+  onToggle: () => void;
+}
+
+function Chip({ file, format, state, running, onToggle }: ChipProps) {
+  const label = formatLabel(format);
+  const from = file.detectedFormat;
+  const tool = from ? toolFor(from, format) : null;
+  const result = file.results[format];
+
+  let tip: React.ReactNode;
+  let action: (() => void) | undefined = onToggle;
+  switch (state) {
+    case "unavailable":
+      tip = tool ? `${label} needs ${TOOL_NAME[tool]}` : `This computer can't read ${formatLabel(from)} files`;
+      action = undefined;
+      break;
+    case "running":
+      tip = `Converting to ${label}`;
+      action = undefined;
+      break;
+    case "done":
+      tip = `Show ${baseName(result?.outputPath ?? "")} in its folder`;
+      action = result?.outputPath ? () => revealFile(result.outputPath as string) : undefined;
+      break;
+    case "failed":
+      tip = running ? `${label} failed` : `${label} failed. Convert again to retry, or click to remove it`;
+      break;
+    case "set":
+      tip = running ? `Waiting to convert to ${label}` : `Don't convert to ${label}`;
+      break;
+    default:
+      tip = `Convert to ${label}`;
+  }
+  if (running && state !== "done") action = undefined;
+
+  return (
+    <Tooltip label={tip}>
+      <button
+        type="button"
+        className="sort"
+        data-state={state}
+        aria-pressed={state === "set" || state === "running" || state === "done"}
+        aria-disabled={!action}
+        onClick={action}
+      >
+        {state === "done" && <Check size={13} strokeWidth={2.4} aria-hidden />}
+        {state === "failed" && <CircleAlert size={13} strokeWidth={2.2} aria-hidden />}
+        {label}
+        {state === "running" && <span className="roller" aria-hidden />}
+      </button>
+    </Tooltip>
   );
 }

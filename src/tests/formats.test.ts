@@ -1,158 +1,85 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   ALL_FORMATS,
-  getFormatInfo,
+  CONVERTIBLE_TO,
+  LIBREOFFICE_ROUTES,
+  PANDOC_ROUTES,
+  READABLE,
+  canDecode,
   formatFileSize,
-  formatsByCategory,
+  formatLabel,
+  getFormatInfo,
+  targetsFor,
+  toolFor,
+  toolReady,
 } from "../lib/formats";
-import type { Format } from "../types/conversion";
+import type { Format, SidecarStatus } from "../types/conversion";
 
+const none: SidecarStatus = { pandoc: false, soffice: false, heic: false, avif: false, pandocPath: null, sofficePath: null };
 
-describe("ALL_FORMATS", () => {
-  const EXPECTED_IDS: Format[] = [
-    "jpeg", "png", "web_p", "avif", "heic", "tiff", "bmp", "svg", "raw",
-    "pdf", "docx", "xlsx", "markdown", "html", "txt", "epub", "pptx", "odt",
-    "csv", "json",
-  ];
-
-  it("contains all expected format ids", () => {
-    const ids = new Set(ALL_FORMATS.map((f) => f.id));
-    for (const id of EXPECTED_IDS) {
-      expect(ids.has(id), `Missing format id: ${id}`).toBe(true);
-    }
+describe("format catalogue", () => {
+  it("has a label for every format the backend can detect", () => {
+    const ids: Format[] = ["jpeg", "png", "web_p", "heic", "avif", "tiff", "bmp", "svg", "raw", "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "markdown", "epub", "html", "txt", "csv", "json"];
+    for (const id of ids) expect(getFormatInfo(id), id).toBeDefined();
+    expect(new Set(ALL_FORMATS.map((f) => f.id)).size).toBe(ALL_FORMATS.length);
   });
 
-  it("each entry has non-empty id, label, ext, category, description", () => {
-    for (const f of ALL_FORMATS) {
-      expect(f.id, `${f.id}.id empty`).toBeTruthy();
-      expect(f.label, `${f.id}.label empty`).toBeTruthy();
-      expect(f.ext, `${f.id}.ext empty`).toBeTruthy();
-      expect(f.category, `${f.id}.category empty`).toBeTruthy();
-      expect(f.description, `${f.id}.description empty`).toBeTruthy();
-    }
+  it("falls back to Unknown for files it can't read", () => {
+    expect(formatLabel(null)).toBe("Unknown");
+    expect(formatLabel("web_p")).toBe("WebP");
   });
 
-  it("every category is one of image | document | data", () => {
-    const valid = new Set(["image", "document", "data"]);
-    for (const f of ALL_FORMATS) {
-      expect(valid.has(f.category), `${f.id} has invalid category: ${f.category}`).toBe(true);
-    }
-  });
-
-  it("has no duplicate ids", () => {
-    const ids = ALL_FORMATS.map((f) => f.id);
-    const unique = new Set(ids);
-    expect(unique.size).toBe(ids.length);
-  });
-
-  it("has no duplicate extensions (raw shares 'tiff' with tiff — excluded)", () => {
-
-    const ALLOWED_SHARED_EXT = new Set(["tiff"]);
-    const seen = new Map<string, string>();
-    for (const f of ALL_FORMATS) {
-      if (ALLOWED_SHARED_EXT.has(f.ext)) continue;
-      if (seen.has(f.ext)) {
-        throw new Error(
-          `Duplicate extension "${f.ext}" on both "${seen.get(f.ext)}" and "${f.id}"`
-        );
-      }
-      seen.set(f.ext, f.id);
-    }
-  });
-});
-
-
-describe("getFormatInfo", () => {
-  it('returns correct info for "jpeg"', () => {
-    const info = getFormatInfo("jpeg");
-    expect(info).toBeDefined();
-    expect(info!.label).toBe("JPEG");
-    expect(info!.ext).toBe("jpg");
-    expect(info!.category).toBe("image");
-  });
-
-  it('returns correct info for "web_p"', () => {
-    const info = getFormatInfo("web_p");
-    expect(info).toBeDefined();
-    expect(info!.label).toBe("WebP");
-    expect(info!.ext).toBe("webp");
-  });
-
-  it('returns correct info for "csv"', () => {
-    const info = getFormatInfo("csv");
-    expect(info).toBeDefined();
-    expect(info!.category).toBe("data");
-  });
-
-  it("returns undefined for unknown format", () => {
-
-    const info = getFormatInfo("nonexistent_format" as Format);
-    expect(info).toBeUndefined();
-  });
-});
-
-
-describe("formatFileSize", () => {
-  it("formats 0 bytes", () => {
-    expect(formatFileSize(0)).toBe("0 B");
-  });
-
-  it("formats 512 bytes", () => {
+  it("formats sizes", () => {
     expect(formatFileSize(512)).toBe("512 B");
-  });
-
-  it("formats 1024 bytes as 1.0 KB", () => {
-    expect(formatFileSize(1024)).toBe("1.0 KB");
-  });
-
-  it("formats 1 MB", () => {
-    expect(formatFileSize(1024 * 1024)).toBe("1.0 MB");
-  });
-
-  it("formats 1 GB starting with a number ending in ' GB'", () => {
-    const result = formatFileSize(1024 * 1024 * 1024);
-    expect(result).toMatch(/^\d.*GB$/);
-  });
-
-  it("formats 1.5 KB correctly", () => {
     expect(formatFileSize(1536)).toBe("1.5 KB");
-  });
-
-  it("formats 2.5 MB correctly", () => {
-    expect(formatFileSize(2.5 * 1024 * 1024)).toBe("2.5 MB");
+    expect(formatFileSize(1024 ** 2 * 3)).toBe("3.0 MB");
+    expect(formatFileSize(1024 ** 3 * 2)).toBe("2.00 GB");
   });
 });
 
-
-describe("formatsByCategory", () => {
-  it('returns only image formats for "image"', () => {
-    const results = formatsByCategory("image");
-    expect(results.length).toBeGreaterThan(0);
-    for (const f of results) {
-      expect(f.category).toBe("image");
+describe("conversion table", () => {
+  it("never offers a format as a target of itself", () => {
+    for (const [from, targets] of Object.entries(CONVERTIBLE_TO)) {
+      expect(targets, from).not.toContain(from);
     }
   });
 
-  it('returns csv and json for "data"', () => {
-    const results = formatsByCategory("data");
-    const ids = results.map((f) => f.id);
-    expect(ids).toContain("csv");
-    expect(ids).toContain("json");
-  });
-
-  it('returns only data formats for "data"', () => {
-    const results = formatsByCategory("data");
-    for (const f of results) {
-      expect(f.category).toBe("data");
+  it("lists every readable format as a source with at least one target", () => {
+    for (const group of READABLE) {
+      for (const from of group.formats) expect(targetsFor(from).length, from).toBeGreaterThan(0);
     }
   });
 
-  it('returns document formats for "document"', () => {
-    const results = formatsByCategory("document");
-    expect(results.length).toBeGreaterThan(0);
-    const ids = results.map((f) => f.id);
-    expect(ids).toContain("pdf");
-    expect(ids).toContain("markdown");
-    expect(ids).toContain("html");
+  it("only marks routes the table offers", () => {
+    for (const table of [PANDOC_ROUTES, LIBREOFFICE_ROUTES]) {
+      for (const [from, targets] of Object.entries(table)) {
+        for (const to of targets ?? []) expect(CONVERTIBLE_TO[from as Format], `${from} to ${to}`).toContain(to);
+      }
+    }
+  });
+
+  it("never sends PDF through pandoc, and makes every PDF with LibreOffice", () => {
+    expect(PANDOC_ROUTES.pdf).toBeUndefined();
+    for (const [from, targets] of Object.entries(CONVERTIBLE_TO)) {
+      if (targets?.includes("pdf")) expect(toolFor(from as Format, "pdf"), from).toBe("libreoffice");
+    }
+    expect(CONVERTIBLE_TO.pdf).toEqual(["txt"]);
+    expect(toolFor("pdf", "txt")).toBeNull();
+  });
+
+  it("does not need any tool for images, data or Markdown to HTML", () => {
+    expect(toolFor("jpeg", "png")).toBeNull();
+    expect(toolFor("csv", "json")).toBeNull();
+    expect(toolFor("markdown", "html")).toBeNull();
+    expect(toolFor("docx", "html")).toBe("pandoc");
+  });
+
+  it("knows which tools and decoders are ready", () => {
+    expect(toolReady("libreoffice", null)).toBe(true);
+    expect(toolReady("libreoffice", none)).toBe(false);
+    expect(toolReady("pandoc", { ...none, pandoc: true })).toBe(true);
+    expect(canDecode("heic", none)).toBe(false);
+    expect(canDecode("avif", { ...none, avif: true })).toBe(true);
+    expect(canDecode("jpeg", none)).toBe(true);
   });
 });
