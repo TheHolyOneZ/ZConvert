@@ -23,7 +23,7 @@ runs:
       id: cache-key
       shell: bash
       run: |
-        prefix="vcpkg-libheif-d7b4974-${{ inputs.triplet }}-${ImageOS:-${{ runner.os }}}-"
+        prefix="vcpkg-libheif-74f5ea4-${{ inputs.triplet }}-${ImageOS:-${{ runner.os }}}-"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
         echo "key=$prefix${ImageVersion:-0}" >> "$GITHUB_OUTPUT"
 
@@ -38,7 +38,7 @@ runs:
       if: runner.os != 'Windows'
       shell: bash
       env:
-        VCPKG_COMMIT: d7b4974a4199586fda8201d74f80cacaaa27368d
+        VCPKG_COMMIT: 74f5ea45ca78988784b810ad9bbb148ea7ff76d8
         VCPKG_ROOT: ${{ runner.temp }}/vcpkg
         VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
         OVERLAY: ${{ runner.temp }}/vcpkg-triplets
@@ -54,6 +54,9 @@ runs:
         cp "$src" "$OVERLAY/$TRIPLET.cmake"
         echo 'set(VCPKG_BUILD_TYPE release)' >> "$OVERLAY/$TRIPLET.cmake"
         if [ "$RUNNER_OS" = macOS ]; then echo 'set(VCPKG_OSX_DEPLOYMENT_TARGET 11.0)' >> "$OVERLAY/$TRIPLET.cmake"; fi
+        if [ "$TRIPLET" = x64-osx ]; then
+          printf '%s\n' 'if(PORT STREQUAL "libde265")' '  set(VCPKG_CMAKE_CONFIGURE_OPTIONS -DENABLE_AVX2=OFF -DENABLE_AVX512=OFF)' 'endif()' >> "$OVERLAY/$TRIPLET.cmake"
+        fi
         "$VCPKG_ROOT/vcpkg" install "libheif[core,libde265,dav1d]" --triplet "$TRIPLET" --overlay-triplets "$OVERLAY" --clean-after-build
         echo "PKG_CONFIG_PATH=$VCPKG_ROOT/installed/$TRIPLET/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
         echo "LIBHEIF_STATIC=1" >> "$GITHUB_ENV"
@@ -62,7 +65,7 @@ runs:
       if: runner.os == 'Windows'
       shell: pwsh
       env:
-        VCPKG_COMMIT: d7b4974a4199586fda8201d74f80cacaaa27368d
+        VCPKG_COMMIT: 74f5ea45ca78988784b810ad9bbb148ea7ff76d8
         VCPKG_ROOT: ${{ runner.temp }}\vcpkg
         VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}\vcpkg-cache,readwrite
         OVERLAY: ${{ runner.temp }}\vcpkg-triplets
